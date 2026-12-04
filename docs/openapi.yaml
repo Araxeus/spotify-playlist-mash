@@ -1,0 +1,576 @@
+openapi: 3.1.0
+info:
+  title: Spotify Playlist Mash API
+  version: 0.2.0
+  description: |
+    Self-hosted API for managing auto-synced, chronologically ordered Spotify playlist mashes.
+
+    Every POST, PUT and DELETE under /api must send the header `X-Mash-Client: 1`.
+    Requests without it, or with `Sec-Fetch-Site: cross-site`, get 403 (CSRF guard).
+    When the server runs with `MASH_PASSWORD`, every route except /api/health needs HTTP Basic auth.
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - basicAuth: []
+  - {}
+paths:
+  /api/health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Server is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+  /api/status:
+    get:
+      summary: Pause state and Spotify API usage
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Status' }
+  /api/auth/status:
+    get:
+      summary: Get Spotify OAuth configuration and connection status
+      responses:
+        '200':
+          description: Auth status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthStatus'
+  /api/auth/credentials:
+    post:
+      summary: Save Spotify Developer App credentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientId]
+              properties:
+                clientId: { type: string }
+                clientSecret: { type: string }
+                redirectUri: { type: string }
+      responses:
+        '200':
+          description: Credentials saved
+  /api/auth/url:
+    get:
+      summary: Generate Spotify OAuth authorization URL
+      responses:
+        '200':
+          description: Authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+  /api/auth/callback:
+    get:
+      summary: Spotify OAuth redirect callback
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirects to /
+  /api/auth/manual-callback:
+    post:
+      summary: Complete OAuth by pasting the redirected 127.0.0.1 callback URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [callbackUrl]
+              properties:
+                callbackUrl: { type: string }
+      responses:
+        '200':
+          description: Connected
+  /api/auth/disconnect:
+    post:
+      summary: Disconnect Spotify account and clear saved tokens
+      responses:
+        '200':
+          description: Disconnected
+  /api/playlists:
+    get:
+      summary: List user's Spotify playlists and saved albums
+      parameters:
+        - name: refresh
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Playlist and album list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlists:
+                    type: array
+                    items: { $ref: '#/components/schemas/PlaylistSummary' }
+                  cached: { type: boolean }
+        '401':
+          description: Not authenticated with Spotify
+  /api/search:
+    get:
+      summary: Search Spotify catalog for albums and playlists
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Search results
+  /api/preview:
+    post:
+      summary: Preview merged and chronologically sorted tracks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourcePlaylistIds]
+              properties:
+                sourcePlaylistIds:
+                  type: array
+                  items: { type: string }
+                dedupeMode: { type: string, enum: [earliest, latest] }
+                sortOrder: { type: string, enum: [oldest_first, newest_first] }
+                maxAgeDays: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Preview result
+  /api/mashes:
+    get:
+      summary: List all configured mashes
+      responses:
+        '200':
+          description: Mashes list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mashes:
+                    type: array
+                    items: { $ref: '#/components/schemas/Mash' }
+                  status: { $ref: '#/components/schemas/Status' }
+    post:
+      summary: Create a new mash
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MashRequest' }
+      responses:
+        '201':
+          description: Mash created
+  /api/mashes/sync-all:
+    post:
+      summary: Queue a sync for every enabled mash
+      responses:
+        '202':
+          description: Syncs queued
+  /api/mashes/{id}:
+    put:
+      summary: Update a mash
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MashRequest' }
+      responses:
+        '200':
+          description: Mash updated
+    delete:
+      summary: Delete a mash rule (does not delete Spotify playlist)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Mash deleted
+  /api/mashes/{id}/toggle:
+    post:
+      summary: Enable or pause a mash
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated
+  /api/mashes/{id}/sync:
+    post:
+      summary: Sync or rebuild a mash
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+        - name: rebuild
+          in: query
+          schema: { type: boolean }
+        - name: async
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Sync completed (when async is false)
+        '202':
+          description: Sync queued (when async=true)
+        '409':
+          description: The mash is already syncing
+        '429':
+          description: Spotify is rate limited or the daily API budget is used up
+  /api/mashes/{id}/cancel:
+    post:
+      summary: Cancel a queued or running sync and pause the mash
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cancelled: { type: boolean, description: false when nothing was running }
+                  paused: { type: boolean }
+  /api/mashes/{id}/dry-run:
+    post:
+      summary: Show what the next sync would change and estimate its API cost
+      description: Reads sources and the target playlist (a few API calls) but writes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+        - name: rebuild
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Dry-run result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DryRun' }
+  /api/mashes/{id}/tracks:
+    get:
+      summary: List last synced tracks in chronological order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Track list
+  /api/mashes/{id}/logs:
+    get:
+      summary: List recent sync logs for a mash
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Sync logs
+  /api/settings/ntfy:
+    get:
+      summary: Get ntfy notification settings
+      responses:
+        '200':
+          description: ntfy settings
+    post:
+      summary: Save ntfy notification settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ntfyUrl: { type: string }
+                ntfyOnError: { type: boolean }
+                ntfyOnChanges: { type: boolean }
+      responses:
+        '200':
+          description: Saved
+  /api/settings/ntfy/test:
+    post:
+      summary: Send a test ntfy notification
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ntfyUrl: { type: string }
+      responses:
+        '200':
+          description: Sent
+  /api/settings/sync-hours:
+    get:
+      summary: Get active sync hours (local time)
+      responses:
+        '200':
+          description: Active sync hours
+    post:
+      summary: Save active sync hours (local time)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                startHour: { type: integer, minimum: 0, maximum: 23 }
+                endHour: { type: integer, minimum: 0, maximum: 23 }
+      responses:
+        '200':
+          description: Saved
+  /api/backup:
+    get:
+      summary: Download a consistent SQLite database backup
+      responses:
+        '200':
+          description: SQLite binary file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+  /api/settings/budget:
+    get:
+      summary: Get the daily Spotify API call budget
+      responses:
+        '200':
+          description: Budget
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dailyBudget: { type: integer }
+                  defaultBudget: { type: integer }
+    post:
+      summary: Set the daily Spotify API call budget (0 = no cap)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dailyBudget: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Saved
+  /api/settings/scheduler:
+    post:
+      summary: Pause or resume all scheduled syncs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paused: { type: boolean }
+      responses:
+        '200':
+          description: Saved
+  /api/backup/import:
+    post:
+      summary: Restore a SQLite database backup
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Backup restored
+components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+      description: Only when MASH_PASSWORD is set. Any username works.
+  schemas:
+    Usage:
+      type: object
+      properties:
+        last30s: { type: integer }
+        last24h: { type: integer }
+        dailyBudget: { type: integer }
+        budgetResetAt: { type: string, format: date-time, description: Set only while the budget is used up }
+        perMash:
+          type: object
+          description: Calls in the last 24h keyed by mash ID (0 = not tied to a mash)
+          additionalProperties: { type: integer }
+    Status:
+      type: object
+      properties:
+        rateLimitUntil: { type: string, description: RFC 3339 time, or empty }
+        pausedUntil: { type: string, description: Later of the rate limit and the budget reset, or empty }
+        schedulerPaused: { type: boolean }
+        usage: { $ref: '#/components/schemas/Usage' }
+    Progress:
+      type: object
+      properties:
+        phase: { type: string }
+        done: { type: integer }
+        total: { type: integer }
+        startedAt: { type: string, format: date-time }
+        etaSec: { type: integer }
+    DryRunTrack:
+      type: object
+      properties:
+        trackUri: { type: string }
+        trackName: { type: string }
+        artistName: { type: string }
+        position: { type: integer, description: Final position, or -1 for removals }
+    DryRun:
+      type: object
+      properties:
+        plan: { type: string, enum: [noop, incremental, rebuild] }
+        reason: { type: string }
+        strict: { type: boolean }
+        currentTracks: { type: integer }
+        totalTracks: { type: integer }
+        toAdd: { type: array, items: { $ref: '#/components/schemas/DryRunTrack' } }
+        toRemove: { type: array, items: { $ref: '#/components/schemas/DryRunTrack' } }
+        alreadyInPlace: { type: integer }
+        estimatedRequests: { type: integer }
+        estimatedSeconds: { type: integer }
+        runs: { type: integer, description: Number of strict chunks needed }
+    AuthStatus:
+      type: object
+      properties:
+        configured: { type: boolean }
+        authenticated: { type: boolean }
+        clientId: { type: string }
+        hasClientSecret: { type: boolean }
+        redirectUri: { type: string }
+        userId: { type: string }
+        userName: { type: string }
+    PlaylistSummary:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        snapshot_id: { type: string }
+        public: { type: boolean }
+        collaborative: { type: boolean }
+        items:
+          type: object
+          properties:
+            total: { type: integer }
+    MashSourceInput:
+      type: object
+      required: [sourcePlaylistId]
+      properties:
+        sourcePlaylistId: { type: string }
+        sourcePlaylistName: { type: string }
+    MashRequest:
+      type: object
+      required: [name, sources]
+      properties:
+        name: { type: string }
+        createTargetPlaylist: { type: boolean }
+        targetPlaylistId: { type: string }
+        targetPlaylistName: { type: string }
+        targetPublic: { type: boolean }
+        syncIntervalSec: { type: integer, minimum: 30 }
+        dedupeMode: { type: string, enum: [earliest, latest] }
+        sortOrder: { type: string, enum: [oldest_first, newest_first] }
+        maxAgeDays: { type: integer, minimum: 0 }
+        strictAddedOrder: { type: boolean }
+        autoRebuildOnSourceChange: { type: boolean }
+        updateDescription: { type: boolean }
+        descriptionTemplate: { type: string }
+        enabled: { type: boolean }
+        syncImmediately: { type: boolean }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/MashSourceInput' }
+    Mash:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        targetPlaylistId: { type: string }
+        targetPlaylistName: { type: string }
+        syncIntervalSec: { type: integer }
+        dedupeMode: { type: string }
+        sortOrder: { type: string }
+        maxAgeDays: { type: integer }
+        strictAddedOrder: { type: boolean }
+        autoRebuildOnSourceChange: { type: boolean }
+        updateDescription: { type: boolean }
+        descriptionTemplate: { type: string }
+        rebuildNeeded: { type: boolean }
+        enabled: { type: boolean }
+        state: { type: string, enum: [idle, queued, running] }
+        running: { type: boolean }
+        progress: { $ref: '#/components/schemas/Progress' }
+        calls24h: { type: integer }
+        failCount: { type: integer, description: Consecutive failures; drives retry backoff }
+        lastSyncedAt: { type: string, format: date-time, nullable: true }
+        lastError: { type: string }
+        trackCount: { type: integer }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/MashSourceInput' }

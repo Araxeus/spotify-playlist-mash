@@ -1,0 +1,23 @@
+# Build output
+/dist/
+web/dist/*
+!web/dist/.gitkeep
+
+# Local data (contains Spotify tokens)
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Dependencies
+web/node_modules/
+
+# Editor / OS
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# lxc.ps1
+/lxc.env
+/backups/
