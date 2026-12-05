@@ -47,6 +47,10 @@ Run `bun run build` in `web/` before `go build` on a fresh clone. The binary emb
 
 Lints, tests, and writes both binaries to `dist\`.
 
+## Release
+
+Push a tag like `v1.2.0` from `main`. The Release workflow builds Linux (amd64, arm64) and Windows binaries, attests them and uploads them to a draft release. Review the draft, then publish it.
+
 ## Deploy to an LXC
 
 `lxc.ps1` manages the app on a Debian LXC over SSH. It needs [gum](https://github.com/charmbracelet/gum) and root SSH access.

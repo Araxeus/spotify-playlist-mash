@@ -1,0 +1,104 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+    paths: &code
+      - cmd/**
+      - internal/**
+      - web/**
+      - go.mod
+      - go.sum
+      - .github/workflows/check.yml
+  pull_request:
+    paths: *code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go lints and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on: $unformatted"
+            exit 1
+          fi
+
+      - name: Go vet
+        run: go vet ./...
+
+      # The race detector needs cgo, which the Linux runner has. The sync queue,
+      # cancel and progress tracking share state across goroutines.
+      - name: Tests (race detector)
+        run: go test -race ./...
+
+      - name: Vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  build:
+    name: Web UI and binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: web/package.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install web dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Biome
+        working-directory: web
+        run: bun run check
+
+      - name: Build the web UI
+        working-directory: web
+        run: bun run build
+
+      - name: Build the server
+        run: CGO_ENABLED=0 go build -trimpath -o spotify-mash ./cmd/server
+
+      # Starts the real binary and checks it serves both the API and the embedded UI.
+      - name: Smoke test
+        run: |
+          ./spotify-mash --addr 127.0.0.1:8080 --db "$RUNNER_TEMP/mash.db" &
+          for _ in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8080/api/health && break
+            sleep 0.5
+          done
+          echo
+          page=$(curl -fsS http://127.0.0.1:8080/)
+          grep -q '<div id="app">' <<<"$page" || {
+            echo "::error::the embedded web UI is missing"
+            exit 1
+          }
+          kill %1
